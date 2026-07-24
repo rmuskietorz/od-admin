@@ -1,6 +1,16 @@
 #!/bin/bash
 # chmod +x helper.sh
-# od-admin Helper — gleicher Stil wie rm-picvault/helper.sh.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# od-admin Helper — Framework v1.0 (Referenz: rm-picvault)
+# ─────────────────────────────────────────────────────────────────────────────
+# Der mit "═══ FRAMEWORK ═══" markierte Block ist projektübergreifend identisch.
+# Projektspezifisch: APP_TITLE, _MITEMS und die Aktionen unten.
+#
+# Usage:  ./helper.sh [OPTION[,OPTION...]]   ·   ./helper.sh --help
+# ─────────────────────────────────────────────────────────────────────────────
+
+set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/colors.sh
@@ -8,6 +18,94 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/docker.sh
 . "$SCRIPT_DIR/scripts/lib/docker.sh"
 
+# ─── Projekt: Menü-Definition & Banner-Titel (außerhalb FRAMEWORK) ────────────
+APP_TITLE="od-admin"
+
+_MITEMS=(
+  "G:Docker"
+  "1:Container starten"
+  "11:Container stoppen"
+  "12:Container neu bauen"
+  "13:Container neu starten"
+  "14:Status / Health"
+  "15:Logs (follow)"
+  "16:Shell im Container"
+  "17:Frischer Reset (Volume neu anlegen)"
+  "G:Setup & Datenbank"
+  "2:composer install"
+  "21:composer dump-autoload"
+  "22:Migrations ausfuehren"
+  "23:Migration generieren"
+  "24:Cache leeren"
+  "G:User-Verwaltung"
+  "3:Admin-User anlegen"
+  "31:User-Liste (SQLite)"
+  "G:Tests & Qualitaet"
+  "4:Alle Tests ausfuehren"
+  "41:Einzelnen Test (Filter)"
+  "42:PHPStan analysieren"
+  "43:Twig-Lint"
+  "44:Alle Checks (Lint+Stan+Test)"
+  "G:Audit-Log & Security"
+  "5:Letzte Login-Versuche anzeigen"
+  "51:Fehlgeschlagene Logins (heute)"
+  "52:Audit purgen (90 Tage)"
+  "53:fail2ban Status (Host)"
+  "54:fail2ban aktivieren (Configs + restart)"
+  "55:2FA zuruecksetzen (Notfall)"
+  "G:Open Design Steuerung"
+  "6:OD-Status"
+  "61:OD restart"
+  "62:OD update (pull + up)"
+  "63:OD Logs streamen"
+  "64:Claude CLI Status"
+  "65:Claude Test-Prompt"
+  "G:Server-Einrichtung (Erstinstallation)"
+  "8:Komplett-Einrichtung (gefuehrt)"
+  "81:Preflight"
+  "82:GHCR-Login"
+  "83:Fork klonen/aktualisieren"
+  "84:OD .env.claude-cli"
+  "85:OD-Server starten"
+  "86:od-admin .env.local"
+  "87:od-admin starten"
+  "88:Admin-User anlegen"
+  "89:Abschluss (Smoke + OAuth)"
+  "80:Einrichtungs-Status"
+  "G:Reverse-Proxy & TLS"
+  "92:nginx vHost einrichten"
+  "93:SSL-Zertifikat (certbot)"
+  "G:Deploy & Backup"
+  "7:Backup jetzt (alle Volumes sichern)"
+  "71:Backup-Liste anzeigen"
+  "72:Server-Setup-Doku oeffnen"
+  "73:Backup-Cron einrichten (taeglich 03:30)"
+  "74:Volumes wiederherstellen (Restore)"
+  "G:Konfiguration"
+  "9:.env.local bearbeiten"
+  "91:Compose-Konfig anzeigen"
+  "99:Container + Volumes loeschen (DESTRUKTIV)"
+)
+
+# ═══ FRAMEWORK (v1.0 — sync across projects, do not edit per-project) ═════════
+FRAMEWORK_VERSION="1.0"
+
+# ── Farben & print_* (inline; Framework-Standard, vgl. scripts/lib/colors.sh) ──
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+RESET='\033[0m'
+
+print_header() { echo -e "\n${CYAN}${BOLD}$1${RESET}"; }
+print_ok()     { echo -e "${GREEN}✓ $1${RESET}"; }
+print_err()    { echo -e "${RED}✗ $1${RESET}"; }
+print_info()   { echo -e "${YELLOW}→ $1${RESET}"; }
+print_warn()   { echo -e "${YELLOW}⚠ $1${RESET}"; }
+print_sep()    { echo "─────────────────────────────────────────"; }
+
+# ── Eingabe-Helfer ────────────────────────────────────────────────────────────
 ask() {
     read -p "$1: " _answer
     echo "$_answer"
@@ -19,8 +117,380 @@ ask_secret() {
     echo "$_secret"
 }
 
+pick() {
+    local prompt="$1"
+    shift
+    local options=("$@")
+    echo ""
+    for i in "${!options[@]}"; do
+        echo "  $((i+1)). ${options[$i]}"
+    done
+    echo ""
+    while true; do
+        read -p "$prompt [1-${#options[@]}]: " choice
+        if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#options[@]}" ]; then
+            echo "${options[$((choice-1))]}"
+            return
+        fi
+        print_err "Bitte eine Zahl zwischen 1 und ${#options[@]} eingeben."
+    done
+}
+
+# Ja/Nein-Abfrage. Rückgabe 0 bei y/Y, sonst 1. Default Nein.
+confirm() {
+    local _prompt="${1:-Fortfahren?}" _ans
+    read -p "  ${_prompt} (y/n): " _ans
+    [[ "$_ans" == "y" || "$_ans" == "Y" ]]
+}
+
+# True, wenn ein Kommando im PATH vorhanden ist.
+has_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+# Bricht mit Fehlermeldung ab, falls ein benötigtes Kommando fehlt.
+_require() {
+    if ! has_cmd "$1"; then
+        print_err "Benötigtes Kommando fehlt: $1"
+        exit 1
+    fi
+}
+
+# ── TUI-Engine (Mehrspalten, Pfeiltasten, Ziffern-Direktwahl) ─────────────────
+# Parallel-Arrays aus _MITEMS (oben, projektspezifisch) ableiten.
+declare -a _MK _ML _MG _MGN
+_mgc=-1
+for _me in "${_MITEMS[@]}"; do
+  _mk="${_me%%:*}"; _mv="${_me#*:}"
+  if [[ "$_mk" == "G" ]]; then
+    ((_mgc++)); _MGN+=("$_mv")
+  else
+    _MK+=("$_mk"); _ML+=("$_mv"); _MG+=("$_mgc")
+  fi
+done
+_MTN=${#_MK[@]}
+declare -a _MSL          # 0=nicht gewählt, 1/2/3...=Auswahlreihenfolge
+declare -a _MCLINES      # Render-Buffer (global, Bash-3-kompatibel)
+for ((i=0;i<_MTN;i++)); do _MSL+=(0); done
+_MSL_NEXT=1              # nächste freie Ordnungsnummer
+
+_MCUR=0
+_MNCOLS=1
+_MRSZ=0
+_MSEP='────────────────────────────────────────────────────────────────────────────'
+trap '_MRSZ=1' SIGWINCH
+
+_m_cols() {
+  local c
+  c=${COLUMNS:-0}
+  (( c > 0 )) && { echo "$c"; return; }
+  c=$(stty size 2>/dev/null | awk '{print $2}')
+  [[ -n "$c" && "$c" -gt 0 ]] 2>/dev/null && { echo "$c"; return; }
+  c=$(tput cols 2>/dev/null)
+  [[ -n "$c" && "$c" -gt 0 ]] 2>/dev/null && { echo "$c"; return; }
+  echo 80
+}
+
+_m_update_ncols() {
+  local w; w=$(_m_cols)
+  if   (( w >= 180 )); then _MNCOLS=3
+  elif (( w >= 110 )); then _MNCOLS=2
+  else _MNCOLS=1; fi
+}
+
+_m_item_col() {
+  local g=${_MG[$1]}
+  local gpc=$(( (${#_MGN[@]} + _MNCOLS - 1) / _MNCOLS ))
+  _MITEMCOL=$(( g / gpc ))
+  (( _MITEMCOL >= _MNCOLS )) && _MITEMCOL=$(( _MNCOLS - 1 ))
+}
+
+_m_nav_v() {
+  local dir=$1
+  _m_item_col $_MCUR; local curcol=$_MITEMCOL
+  local i
+  if (( dir > 0 )); then
+    for ((i=_MCUR+1; i<_MTN; i++)); do
+      _m_item_col $i; (( _MITEMCOL == curcol )) && { _MCUR=$i; return; }
+    done
+    for ((i=0; i<_MCUR; i++)); do
+      _m_item_col $i; (( _MITEMCOL == curcol )) && { _MCUR=$i; return; }
+    done
+  else
+    for ((i=_MCUR-1; i>=0; i--)); do
+      _m_item_col $i; (( _MITEMCOL == curcol )) && { _MCUR=$i; return; }
+    done
+    for ((i=_MTN-1; i>_MCUR; i--)); do
+      _m_item_col $i; (( _MITEMCOL == curcol )) && { _MCUR=$i; return; }
+    done
+  fi
+}
+
+_m_row_in_col() {
+  # Berechnet die visuelle Zeilenposition eines Items innerhalb seiner Spalte
+  local target=$1
+  _m_item_col $target; local tcol=$_MITEMCOL
+  local row=0 i
+  for ((i=0; i<_MTN; i++)); do
+    _m_item_col $i; (( _MITEMCOL != tcol )) && continue
+    (( i == target )) && { echo $row; return; }
+    ((row++))
+  done
+  echo 0
+}
+
+_m_item_at_row() {
+  # Findet das Item an visueller Zeile $2 in Spalte $1 (oder das letzte wenn zu kurz)
+  local col=$1 row=$2
+  local r=0 last=-1 i
+  for ((i=0; i<_MTN; i++)); do
+    _m_item_col $i; (( _MITEMCOL != col )) && continue
+    last=$i
+    (( r == row )) && { echo $i; return; }
+    ((r++))
+  done
+  # Spalte hat weniger Zeilen → letztes Item nehmen
+  (( last >= 0 )) && echo $last || echo 0
+}
+
+_m_nav_h() {
+  local dir=$1
+  _m_item_col $_MCUR; local curcol=$_MITEMCOL
+  local tcol=$(( curcol + dir ))
+  (( tcol < 0 || tcol >= _MNCOLS )) && return
+  local currow; currow=$(_m_row_in_col $_MCUR)
+  local target; target=$(_m_item_at_row $tcol $currow)
+  _MCUR=$target
+}
+
+_m_render_col() {
+  _MCLINES=()
+  local cidx=$1 cw=$2
+  local ng=${#_MGN[@]}
+  local gpc=$(( (ng + _MNCOLS - 1) / _MNCOLS ))
+  local gs=$(( cidx * gpc ))
+  local ge=$(( gs + gpc - 1 ))
+  (( ge >= ng )) && ge=$(( ng - 1 ))
+  (( gs >= ng )) && return
+  local last_g=-1 lbl_max=$(( cw - 11 )) i line pad_s
+  for ((i=0; i<_MTN; i++)); do
+    local g=${_MG[$i]}
+    (( g < gs || g > ge )) && continue
+    if (( g != last_g )); then
+      [[ $last_g -ge 0 ]] && _MCLINES+=("")
+      local gn="${_MGN[$g]}"
+      (( ${#gn} > cw-5 )) && gn="${gn:0:$((cw-6))}…"
+      local slen=$(( cw - ${#gn} - 4 ))
+      (( slen < 1 )) && slen=1
+      printf -v line "\033[36;1m── %s %s\033[0m" "$gn" "${_MSEP:0:$slen}"
+      _MCLINES+=("$line")
+      last_g=$g
+    fi
+    local key="${_MK[$i]}" lbl="${_ML[$i]}"
+    (( ${#lbl} > lbl_max )) && lbl="${lbl:0:$((lbl_max-1))}…"
+    local pad=$(( cw - 11 - ${#lbl} ))
+    (( pad < 0 )) && pad=0
+    local csr="  " chk="[ ]"
+    (( i == _MCUR )) && csr=$'\033[1m\xe2\x96\xb6 \033[0m'
+    local _ord=${_MSL[$i]}
+    if   (( _ord == 0 ));  then chk="[ ]"
+    elif (( _ord <= 9 ));  then chk=$'\033[32m['"$_ord"$']\033[0m'
+    else                        chk=$'\033[32m[+]\033[0m'
+    fi
+    printf -v pad_s '%*s' $pad ''
+    printf -v line "%s%s \033[33m%3s\033[0m  %s%s" "$csr" "$chk" "$key" "$lbl" "$pad_s"
+    _MCLINES+=("$line")
+  done
+}
+
+_m_draw() {
+  _m_update_ncols
+  local w; w=$(_m_cols)
+  local cw=$(( (w - 2*(_MNCOLS-1)) / _MNCOLS ))
+  (( cw < 28 )) && cw=28
+
+  printf '\033[H'
+  # Banner: Titel projektspezifisch aus $APP_TITLE (Framework-Schnittstelle).
+  local _bt="${APP_TITLE} — Helper" _bw=42 _bar _bpl _bpr
+  printf -v _bar '%*s' "$_bw" ''; _bar="${_bar// /═}"
+  (( ${#_bt} > _bw )) && _bt="${_bt:0:$((_bw-1))}…"
+  _bpl=$(( (_bw - ${#_bt}) / 2 )); (( _bpl < 0 )) && _bpl=0
+  _bpr=$(( _bw - ${#_bt} - _bpl )); (( _bpr < 0 )) && _bpr=0
+  printf '\033[36;1m╔%s╗\n' "$_bar"
+  printf '║%*s%s%*s║\n' "$_bpl" '' "$_bt" "$_bpr" ''
+  printf '╚%s╝\033[0m\n\n' "$_bar"
+
+  declare -a _MC0 _MC1 _MC2
+  _m_render_col 0 $cw; _MC0=("${_MCLINES[@]}")
+  _MC1=(); _MC2=()
+  (( _MNCOLS >= 2 )) && { _m_render_col 1 $cw; _MC1=("${_MCLINES[@]}"); }
+  (( _MNCOLS >= 3 )) && { _m_render_col 2 $cw; _MC2=("${_MCLINES[@]}"); }
+
+  local nrows=${#_MC0[@]}
+  (( ${#_MC1[@]} > nrows )) && nrows=${#_MC1[@]}
+  (( ${#_MC2[@]} > nrows )) && nrows=${#_MC2[@]}
+
+  local row col line
+  for ((row=0; row<nrows; row++)); do
+    for ((col=0; col<_MNCOLS; col++)); do
+      case $col in
+        0) line="${_MC0[$row]:-}" ;;
+        1) line="${_MC1[$row]:-}" ;;
+        2) line="${_MC2[$row]:-}" ;;
+      esac
+      printf '%s' "$line"
+      [[ -z "$line" ]] && printf '%*s' $cw ''
+      (( col < _MNCOLS-1 )) && printf '  '
+    done
+    printf '\n'
+  done
+
+  printf '\n\033[36m──────────────────────────────────────────────────────\033[0m\n'
+  printf ' \033[1m↑↓\033[0m/Pfeile: nav  \033[1mSpace\033[0m: auswählen'
+  printf '  \033[1mEnter\033[0m: ausführen  \033[1ma\033[0m: alle  \033[1mn\033[0m: keine  \033[1mq\033[0m: Ende\n'
+  printf '\033[J'
+}
+
+_m_drain() { while read -rsn1 -t 0 _mdrain 2>/dev/null; do :; done; }
+
+_m_readkey() {
+  _MKEY='IGNORE'
+  local _buf _rest
+  IFS= read -rsn1 _buf
+  if [[ "$_buf" == $'\e' ]]; then
+    # ESC-Sequenz: genau 2 weitere Bytes lesen (z.B. [A für Pfeil hoch)
+    # -rsn2 kehrt sofort zurück sobald 2 Bytes da sind
+    IFS= read -rsn2 -t 1 _rest 2>/dev/null
+    case "$_rest" in
+      '[A'|'OA') _MKEY='UP'    ;;
+      '[B'|'OB') _MKEY='DOWN'  ;;
+      '[C'|'OC') _MKEY='RIGHT' ;;
+      '[D'|'OD') _MKEY='LEFT'  ;;
+    esac
+    _m_drain
+  elif [[ "$_buf" == ' ' || "$_buf" == '' || "$_buf" == [aAnNqQ] ]]; then
+    _MKEY="$_buf"
+  elif [[ "$_buf" =~ [0-9] ]]; then
+    # Ziffern sammeln — bis zu 2 Zeichen, dann Menüpunkt auswählen
+    local _num="$_buf"
+    IFS= read -rsn1 -t 0.5 _rest 2>/dev/null
+    if [[ "$_rest" =~ [0-9] ]]; then
+      _num+="$_rest"
+    fi
+    # Finde passenden Menüpunkt und setze Cursor
+    local _found=0
+    for ((i=0;i<_MTN;i++)); do
+      if [[ "${_MK[$i]}" == "$_num" ]]; then
+        _MCUR=$i
+        # Direkt auswählen (toggle)
+        if (( ${_MSL[$_MCUR]} == 0 )); then
+          _MSL[$_MCUR]=$_MSL_NEXT; ((_MSL_NEXT++))
+        else
+          local _rm=${_MSL[$_MCUR]}; _MSL[$_MCUR]=0
+          for ((j=0;j<_MTN;j++)); do
+            (( ${_MSL[$j]} > _rm )) && _MSL[$j]=$(( ${_MSL[$j]} - 1 ))
+          done
+          ((_MSL_NEXT--))
+        fi
+        _found=1; break
+      fi
+    done
+    if (( !_found )); then _MKEY='IGNORE'; fi
+  fi
+  # Übrige Bytes verwerfen (Trackpad-Scroll etc.)
+  _m_drain
+}
+
+tui_menu() {
+  local _stty_save; _stty_save=$(stty -g 2>/dev/null)
+  tput smcup 2>/dev/null; tput civis 2>/dev/null; stty -echo 2>/dev/null
+  local _done=0 _res=""
+  tput clear 2>/dev/null
+  while (( !_done )); do
+    (( _MRSZ )) && { tput clear 2>/dev/null; _MRSZ=0; }
+    _m_draw
+    _m_readkey
+    case "$_MKEY" in
+      UP)    _m_nav_v -1 ;;
+      DOWN)  _m_nav_v  1 ;;
+      LEFT)  _m_nav_h -1 ;;
+      RIGHT) _m_nav_h  1 ;;
+      ' ')
+        if (( ${_MSL[$_MCUR]} == 0 )); then
+          _MSL[$_MCUR]=$_MSL_NEXT; ((_MSL_NEXT++))
+        else
+          local _rm=${_MSL[$_MCUR]}; _MSL[$_MCUR]=0
+          for ((i=0;i<_MTN;i++)); do
+            (( ${_MSL[$i]} > _rm )) && _MSL[$i]=$(( ${_MSL[$i]} - 1 ))
+          done
+          ((_MSL_NEXT--))
+        fi ;;
+      a|A)
+        for ((i=0;i<_MTN;i++)); do _MSL[$i]=$((i+1)); done
+        _MSL_NEXT=$((_MTN+1)) ;;
+      n|N)
+        for ((i=0;i<_MTN;i++)); do _MSL[$i]=0; done
+        _MSL_NEXT=1 ;;
+      '')
+        _res=""
+        for ((n=1; n<_MSL_NEXT; n++)); do
+          for ((i=0;i<_MTN;i++)); do
+            (( ${_MSL[$i]} == n )) && _res+="${_MK[$i]} "
+          done
+        done
+        [[ -z "${_res// }" ]] && _res="${_MK[$_MCUR]}"
+        _done=1 ;;
+      q|Q) _res=""; _done=1 ;;
+      IGNORE) ;;
+    esac
+  done
+  tput cnorm 2>/dev/null
+  [[ -n "$_stty_save" ]] && stty "$_stty_save" 2>/dev/null
+  tput rmcup 2>/dev/null
+  _TUIRES="${_res% }"
+}
+
+# ── Hilfe / Usage (datengetrieben aus _MITEMS) ────────────────────────────────
+_print_help() {
+    echo ""
+    echo -e "${CYAN}${BOLD}${APP_TITLE} — Helper${RESET}   ${BOLD}(Framework v${FRAMEWORK_VERSION})${RESET}"
+    echo ""
+    echo -e "${BOLD}Usage:${RESET}  ./helper.sh [OPTION[,OPTION...]]"
+    echo ""
+    echo -e "${BOLD}Optionen mit Leerzeichen ODER Komma trennbar:${RESET}"
+    echo -e "  ./helper.sh 1          eine Aktion"
+    echo -e "  ./helper.sh 3,5        mehrere per Komma"
+    echo -e "  ./helper.sh 3 5        mehrere per Leerzeichen"
+    local _e _k _v
+    for _e in "${_MITEMS[@]}"; do
+        _k="${_e%%:*}"; _v="${_e#*:}"
+        if [[ "$_k" == "G" ]]; then
+            echo ""
+            echo -e "${CYAN}${BOLD}── ${_v}${RESET}"
+        else
+            printf "  ${YELLOW}%-3s${RESET} %s\n" "$_k" "$_v"
+        fi
+    done
+    echo ""
+}
+
+# ── Argument-Dispatch: --help/-h · Komma+Leerzeichen-Mehrfachwahl · Menü ──────
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+    _print_help
+    exit 0
+fi
+
+if [ $# -eq 0 ]; then
+    _TUIRES=""
+    tui_menu
+    _OPTS="$_TUIRES"
+    [ -z "$_OPTS" ] && exit 0
+else
+    # Mehrfach-Argumente normalisieren: "3,5" ODER "3 5" → "3 5"
+    _OPTS="${*//,/ }"
+fi
+# ═══ END FRAMEWORK ════════════════════════════════════════════════════════════
+
+# ─── Projekt: Eingabe-Default & Domain-/Setup-Helfer ──────────────────────────
 ask_default() { local _a; read -r -p "  $1 [$2]: " _a; echo "${_a:-$2}"; }
-confirm()     { local _a; read -r -p "  $1 (y/n): " _a; [ "$_a" = "y" ]; }
 
 # Volume-Auswahl fuer Backup/Restore. Gibt die gewaehlten Keys (Space-getrennt)
 # auf stdout aus; Prompts gehen nach stderr (damit $(...) nur Keys faengt).
@@ -462,362 +932,6 @@ run_setup_all() {
     print_ok "Einrichtung abgeschlossen."
 }
 
-# ─── TUI ──────────────────────────────────────────────────────────────────────
-
-_MITEMS=(
-  "G:Docker"
-  "1:Container starten"
-  "11:Container stoppen"
-  "12:Container neu bauen"
-  "13:Container neu starten"
-  "14:Status / Health"
-  "15:Logs (follow)"
-  "16:Shell im Container"
-  "17:Frischer Reset (Volume neu anlegen)"
-  "G:Setup & Datenbank"
-  "2:composer install"
-  "21:composer dump-autoload"
-  "22:Migrations ausfuehren"
-  "23:Migration generieren"
-  "24:Cache leeren"
-  "G:User-Verwaltung"
-  "3:Admin-User anlegen"
-  "31:User-Liste (SQLite)"
-  "G:Tests & Qualitaet"
-  "4:Alle Tests ausfuehren"
-  "41:Einzelnen Test (Filter)"
-  "42:PHPStan analysieren"
-  "43:Twig-Lint"
-  "44:Alle Checks (Lint+Stan+Test)"
-  "G:Audit-Log & Security"
-  "5:Letzte Login-Versuche anzeigen"
-  "51:Fehlgeschlagene Logins (heute)"
-  "52:Audit purgen (90 Tage)"
-  "53:fail2ban Status (Host)"
-  "54:fail2ban aktivieren (Configs + restart)"
-  "55:2FA zuruecksetzen (Notfall)"
-  "G:Open Design Steuerung"
-  "6:OD-Status"
-  "61:OD restart"
-  "62:OD update (pull + up)"
-  "63:OD Logs streamen"
-  "64:Claude CLI Status"
-  "65:Claude Test-Prompt"
-  "G:Server-Einrichtung (Erstinstallation)"
-  "8:Komplett-Einrichtung (gefuehrt)"
-  "81:Preflight"
-  "82:GHCR-Login"
-  "83:Fork klonen/aktualisieren"
-  "84:OD .env.claude-cli"
-  "85:OD-Server starten"
-  "86:od-admin .env.local"
-  "87:od-admin starten"
-  "88:Admin-User anlegen"
-  "89:Abschluss (Smoke + OAuth)"
-  "80:Einrichtungs-Status"
-  "G:Reverse-Proxy & TLS"
-  "92:nginx vHost einrichten"
-  "93:SSL-Zertifikat (certbot)"
-  "G:Deploy & Backup"
-  "7:Backup jetzt (alle Volumes sichern)"
-  "71:Backup-Liste anzeigen"
-  "72:Server-Setup-Doku oeffnen"
-  "73:Backup-Cron einrichten (taeglich 03:30)"
-  "74:Volumes wiederherstellen (Restore)"
-  "G:Konfiguration"
-  "9:.env.local bearbeiten"
-  "91:Compose-Konfig anzeigen"
-  "99:Container + Volumes loeschen (DESTRUKTIV)"
-)
-
-declare -a _MK _ML _MG _MGN
-_mgc=-1
-for _me in "${_MITEMS[@]}"; do
-  _mk="${_me%%:*}"; _mv="${_me#*:}"
-  if [[ "$_mk" == "G" ]]; then
-    ((_mgc++)); _MGN+=("$_mv")
-  else
-    _MK+=("$_mk"); _ML+=("$_mv"); _MG+=("$_mgc")
-  fi
-done
-_MTN=${#_MK[@]}
-declare -a _MSL
-declare -a _MCLINES
-for ((i=0;i<_MTN;i++)); do _MSL+=(0); done
-_MSL_NEXT=1
-
-_MCUR=0
-_MNCOLS=1
-_MRSZ=0
-_MSEP='────────────────────────────────────────────────────────────────────────────'
-trap '_MRSZ=1' SIGWINCH
-
-_m_cols() {
-  local c
-  c=${COLUMNS:-0}
-  (( c > 0 )) && { echo "$c"; return; }
-  c=$(stty size 2>/dev/null | awk '{print $2}')
-  [[ -n "$c" && "$c" -gt 0 ]] 2>/dev/null && { echo "$c"; return; }
-  c=$(tput cols 2>/dev/null)
-  [[ -n "$c" && "$c" -gt 0 ]] 2>/dev/null && { echo "$c"; return; }
-  echo 80
-}
-
-_m_update_ncols() {
-  local w; w=$(_m_cols)
-  if   (( w >= 180 )); then _MNCOLS=3
-  elif (( w >= 110 )); then _MNCOLS=2
-  else _MNCOLS=1; fi
-}
-
-_m_item_col() {
-  local g=${_MG[$1]}
-  local gpc=$(( (${#_MGN[@]} + _MNCOLS - 1) / _MNCOLS ))
-  _MITEMCOL=$(( g / gpc ))
-  (( _MITEMCOL >= _MNCOLS )) && _MITEMCOL=$(( _MNCOLS - 1 ))
-}
-
-_m_nav_v() {
-  local dir=$1
-  _m_item_col $_MCUR; local curcol=$_MITEMCOL
-  local i
-  if (( dir > 0 )); then
-    for ((i=_MCUR+1; i<_MTN; i++)); do
-      _m_item_col $i; (( _MITEMCOL == curcol )) && { _MCUR=$i; return; }
-    done
-    for ((i=0; i<_MCUR; i++)); do
-      _m_item_col $i; (( _MITEMCOL == curcol )) && { _MCUR=$i; return; }
-    done
-  else
-    for ((i=_MCUR-1; i>=0; i--)); do
-      _m_item_col $i; (( _MITEMCOL == curcol )) && { _MCUR=$i; return; }
-    done
-    for ((i=_MTN-1; i>_MCUR; i--)); do
-      _m_item_col $i; (( _MITEMCOL == curcol )) && { _MCUR=$i; return; }
-    done
-  fi
-}
-
-_m_row_in_col() {
-  local target=$1
-  _m_item_col $target; local tcol=$_MITEMCOL
-  local row=0 i
-  for ((i=0; i<_MTN; i++)); do
-    _m_item_col $i; (( _MITEMCOL != tcol )) && continue
-    (( i == target )) && { echo $row; return; }
-    ((row++))
-  done
-  echo 0
-}
-
-_m_item_at_row() {
-  local col=$1 row=$2
-  local r=0 last=-1 i
-  for ((i=0; i<_MTN; i++)); do
-    _m_item_col $i; (( _MITEMCOL != col )) && continue
-    last=$i
-    (( r == row )) && { echo $i; return; }
-    ((r++))
-  done
-  (( last >= 0 )) && echo $last || echo 0
-}
-
-_m_nav_h() {
-  local dir=$1
-  _m_item_col $_MCUR; local curcol=$_MITEMCOL
-  local tcol=$(( curcol + dir ))
-  (( tcol < 0 || tcol >= _MNCOLS )) && return
-  local currow; currow=$(_m_row_in_col $_MCUR)
-  local target; target=$(_m_item_at_row $tcol $currow)
-  _MCUR=$target
-}
-
-_m_render_col() {
-  _MCLINES=()
-  local cidx=$1 cw=$2
-  local ng=${#_MGN[@]}
-  local gpc=$(( (ng + _MNCOLS - 1) / _MNCOLS ))
-  local gs=$(( cidx * gpc ))
-  local ge=$(( gs + gpc - 1 ))
-  (( ge >= ng )) && ge=$(( ng - 1 ))
-  (( gs >= ng )) && return
-  local last_g=-1 lbl_max=$(( cw - 11 )) i line pad_s
-  for ((i=0; i<_MTN; i++)); do
-    local g=${_MG[$i]}
-    (( g < gs || g > ge )) && continue
-    if (( g != last_g )); then
-      [[ $last_g -ge 0 ]] && _MCLINES+=("")
-      local gn="${_MGN[$g]}"
-      (( ${#gn} > cw-5 )) && gn="${gn:0:$((cw-6))}…"
-      local slen=$(( cw - ${#gn} - 4 ))
-      (( slen < 1 )) && slen=1
-      printf -v line "\033[36;1m── %s %s\033[0m" "$gn" "${_MSEP:0:$slen}"
-      _MCLINES+=("$line")
-      last_g=$g
-    fi
-    local key="${_MK[$i]}" lbl="${_ML[$i]}"
-    (( ${#lbl} > lbl_max )) && lbl="${lbl:0:$((lbl_max-1))}…"
-    local pad=$(( cw - 11 - ${#lbl} ))
-    (( pad < 0 )) && pad=0
-    local csr="  " chk="[ ]"
-    (( i == _MCUR )) && csr=$'\033[1m\xe2\x96\xb6 \033[0m'
-    local _ord=${_MSL[$i]}
-    if   (( _ord == 0 ));  then chk="[ ]"
-    elif (( _ord <= 9 ));  then chk=$'\033[32m['"$_ord"$']\033[0m'
-    else                        chk=$'\033[32m[+]\033[0m'
-    fi
-    printf -v pad_s '%*s' $pad ''
-    printf -v line "%s%s \033[33m%3s\033[0m  %s%s" "$csr" "$chk" "$key" "$lbl" "$pad_s"
-    _MCLINES+=("$line")
-  done
-}
-
-_m_draw() {
-  _m_update_ncols
-  local w; w=$(_m_cols)
-  local cw=$(( (w - 2*(_MNCOLS-1)) / _MNCOLS ))
-  (( cw < 28 )) && cw=28
-
-  printf '\033[H'
-  printf "\033[36;1m╔══════════════════════════════════════════╗\n"
-  printf "║   od-admin — Helper                      ║\n"
-  printf "╚══════════════════════════════════════════╝\033[0m\n\n"
-
-  declare -a _MC0 _MC1 _MC2
-  _m_render_col 0 $cw; _MC0=("${_MCLINES[@]}")
-  _MC1=(); _MC2=()
-  (( _MNCOLS >= 2 )) && { _m_render_col 1 $cw; _MC1=("${_MCLINES[@]}"); }
-  (( _MNCOLS >= 3 )) && { _m_render_col 2 $cw; _MC2=("${_MCLINES[@]}"); }
-
-  local nrows=${#_MC0[@]}
-  (( ${#_MC1[@]} > nrows )) && nrows=${#_MC1[@]}
-  (( ${#_MC2[@]} > nrows )) && nrows=${#_MC2[@]}
-
-  local row col line
-  for ((row=0; row<nrows; row++)); do
-    for ((col=0; col<_MNCOLS; col++)); do
-      case $col in
-        0) line="${_MC0[$row]:-}" ;;
-        1) line="${_MC1[$row]:-}" ;;
-        2) line="${_MC2[$row]:-}" ;;
-      esac
-      printf '%s' "$line"
-      [[ -z "$line" ]] && printf '%*s' $cw ''
-      (( col < _MNCOLS-1 )) && printf '  '
-    done
-    printf '\n'
-  done
-
-  printf '\n\033[36m──────────────────────────────────────────────────────\033[0m\n'
-  printf ' \033[1m↑↓\033[0m/Pfeile: nav  \033[1mSpace\033[0m: auswählen'
-  printf '  \033[1mEnter\033[0m: ausführen  \033[1ma\033[0m: alle  \033[1mn\033[0m: keine  \033[1mq\033[0m: Ende\n'
-  printf '\033[J'
-}
-
-_m_drain() { while read -rsn1 -t 0 _mdrain 2>/dev/null; do :; done; }
-
-_m_readkey() {
-  _MKEY='IGNORE'
-  local _buf _rest
-  IFS= read -rsn1 _buf
-  if [[ "$_buf" == $'\e' ]]; then
-    IFS= read -rsn2 -t 1 _rest 2>/dev/null
-    case "$_rest" in
-      '[A'|'OA') _MKEY='UP'    ;;
-      '[B'|'OB') _MKEY='DOWN'  ;;
-      '[C'|'OC') _MKEY='RIGHT' ;;
-      '[D'|'OD') _MKEY='LEFT'  ;;
-    esac
-    _m_drain
-  elif [[ "$_buf" == ' ' || "$_buf" == '' || "$_buf" == [aAnNqQ] ]]; then
-    _MKEY="$_buf"
-  elif [[ "$_buf" =~ [0-9] ]]; then
-    local _num="$_buf"
-    IFS= read -rsn1 -t 0.5 _rest 2>/dev/null
-    if [[ "$_rest" =~ [0-9] ]]; then
-      _num+="$_rest"
-    fi
-    local _found=0
-    for ((i=0;i<_MTN;i++)); do
-      if [[ "${_MK[$i]}" == "$_num" ]]; then
-        _MCUR=$i
-        if (( ${_MSL[$_MCUR]} == 0 )); then
-          _MSL[$_MCUR]=$_MSL_NEXT; ((_MSL_NEXT++))
-        else
-          local _rm=${_MSL[$_MCUR]}; _MSL[$_MCUR]=0
-          for ((j=0;j<_MTN;j++)); do
-            (( ${_MSL[$j]} > _rm )) && _MSL[$j]=$(( ${_MSL[$j]} - 1 ))
-          done
-          ((_MSL_NEXT--))
-        fi
-        _found=1; break
-      fi
-    done
-    if (( !_found )); then _MKEY='IGNORE'; fi
-  fi
-  _m_drain
-}
-
-tui_menu() {
-  local _stty_save; _stty_save=$(stty -g 2>/dev/null)
-  tput smcup 2>/dev/null; tput civis 2>/dev/null; stty -echo 2>/dev/null
-  local _done=0 _res=""
-  tput clear 2>/dev/null
-  while (( !_done )); do
-    (( _MRSZ )) && { tput clear 2>/dev/null; _MRSZ=0; }
-    _m_draw
-    _m_readkey
-    case "$_MKEY" in
-      UP)    _m_nav_v -1 ;;
-      DOWN)  _m_nav_v  1 ;;
-      LEFT)  _m_nav_h -1 ;;
-      RIGHT) _m_nav_h  1 ;;
-      ' ')
-        if (( ${_MSL[$_MCUR]} == 0 )); then
-          _MSL[$_MCUR]=$_MSL_NEXT; ((_MSL_NEXT++))
-        else
-          local _rm=${_MSL[$_MCUR]}; _MSL[$_MCUR]=0
-          for ((i=0;i<_MTN;i++)); do
-            (( ${_MSL[$i]} > _rm )) && _MSL[$i]=$(( ${_MSL[$i]} - 1 ))
-          done
-          ((_MSL_NEXT--))
-        fi ;;
-      a|A)
-        for ((i=0;i<_MTN;i++)); do _MSL[$i]=$((i+1)); done
-        _MSL_NEXT=$((_MTN+1)) ;;
-      n|N)
-        for ((i=0;i<_MTN;i++)); do _MSL[$i]=0; done
-        _MSL_NEXT=1 ;;
-      '')
-        _res=""
-        for ((n=1; n<_MSL_NEXT; n++)); do
-          for ((i=0;i<_MTN;i++)); do
-            (( ${_MSL[$i]} == n )) && _res+="${_MK[$i]} "
-          done
-        done
-        [[ -z "${_res// }" ]] && _res="${_MK[$_MCUR]}"
-        _done=1 ;;
-      q|Q) _res=""; _done=1 ;;
-      IGNORE) ;;
-    esac
-  done
-  tput cnorm 2>/dev/null
-  [[ -n "$_stty_save" ]] && stty "$_stty_save" 2>/dev/null
-  tput rmcup 2>/dev/null
-  _TUIRES="${_res% }"
-}
-
-# ─── Parameteruebergabe oder Menue ────────────────────────────────────────────
-
-if [ $# -eq 0 ]; then
-    _TUIRES=""
-    tui_menu
-    _OPTS="$_TUIRES"
-    [ -z "$_OPTS" ] && exit 0
-else
-    _OPTS="$*"
-fi
-
 # ─── Aktionen ────────────────────────────────────────────────────────────────
 
 for option in $_OPTS; do
@@ -833,7 +947,7 @@ case $option in
             print_info "Netzwerk 'od-net' fehlt – wird angelegt..."
             docker network create od-net >/dev/null \
                 && print_ok "od-net angelegt" \
-                || { print_err "od-net konnte nicht angelegt werden"; exit 1; }
+                || { print_err "od-net konnte nicht angelegt werden"; continue; }
         fi
 
         print_info "Container starten..."
@@ -841,7 +955,7 @@ case $option in
             print_ok "Container laeuft"
         else
             print_err "Start fehlgeschlagen (siehe Output oben). Abbruch."
-            exit 1
+            continue
         fi
         ;;
     11)
@@ -853,13 +967,13 @@ case $option in
         if $COMPOSE build; then
             print_ok "Build abgeschlossen"
         else
-            print_err "Build fehlgeschlagen. Folge-Aktionen werden abgebrochen."
-            exit 1
+            print_err "Build fehlgeschlagen. Aktion uebersprungen."
+            continue
         fi
         ;;
     13)
         print_info "Container neu starten..."
-        $COMPOSE restart && print_ok "Restart fertig" || { print_err "Restart fehlgeschlagen"; exit 1; }
+        $COMPOSE restart && print_ok "Restart fertig" || { print_err "Restart fehlgeschlagen"; continue; }
         ;;
     14)
         print_header "Status"
@@ -891,7 +1005,7 @@ case $option in
             || print_info "Volume war schon weg"
         print_info "Starte frisch..."
         $COMPOSE up -d && print_ok "Container laeuft mit frischem Volume" \
-            || { print_err "Start fehlgeschlagen"; exit 1; }
+            || { print_err "Start fehlgeschlagen"; continue; }
         ;;
 
     # Setup & DB
